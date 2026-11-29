@@ -312,7 +312,7 @@
                             </div>
                             <div class="form-group">
                                 <label>Nascimento</label>
-                                <input type="date" id="dataNascimento">
+                                <input type="date" id="dataNascimento" onchange="renderizarHistoricoGestacoes()">
                             </div>
                             <div class="form-group">
                                 <label>⚖️ Peso (kg)</label>
@@ -344,6 +344,45 @@
                                 <label><input type="checkbox" id="lactante"> 🤱 Amamentando</label>
                                 <label><input type="checkbox" id="gestante"> 🤰 Gestante</label>
                             </div>
+
+                            <!-- HISTÓRICO DE GESTAÇÕES / PARTOS -->
+                            <div id="secaoGestacoes" style="margin-top:1.25rem; padding:1rem; background:#f8fafc; border:1px solid #e2e8f0; border-radius:0.75rem;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                                    <h3 style="margin:0; color:#1e40af; font-size:1rem;">🤰 Gestações e Partos</h3>
+                                    <button type="button" class="btn btn-secondary btn-small" onclick="abrirFormGestacao()">➕ Registrar</button>
+                                </div>
+                                <div id="resumoGestacoes" style="margin-top:0.75rem;"></div>
+                                <div id="formGestacao" style="display:none; margin-top:0.75rem; padding:0.75rem; background:white; border:1px dashed #93c5fd; border-radius:0.5rem;">
+                                    <div class="grid-2">
+                                        <div class="form-group" style="margin-bottom:0.6rem;">
+                                            <label>Data da Cobertura</label>
+                                            <input type="date" id="gestacaoDataCobertura">
+                                        </div>
+                                        <div class="form-group" style="margin-bottom:0.6rem;">
+                                            <label>Data do Parto</label>
+                                            <input type="date" id="gestacaoDataParto">
+                                        </div>
+                                    </div>
+                                    <div class="form-group" style="margin-bottom:0.6rem;">
+                                        <label>Cria / Filhote</label>
+                                        <select id="gestacaoCria" onchange="toggleCriaManual()">
+                                            <option value="">Não informada</option>
+                                            <option value="manual">✏️ Digitar manualmente...</option>
+                                        </select>
+                                        <input type="text" id="gestacaoCriaManual" placeholder="Número ou nome da cria" style="display:none; margin-top:0.5rem;">
+                                    </div>
+                                    <div class="form-group" style="margin-bottom:0.6rem;">
+                                        <label>Observações</label>
+                                        <input type="text" id="gestacaoObservacao" placeholder="Ex.: parto normal, gemelar, cesárea...">
+                                    </div>
+                                    <div style="display:flex; gap:0.5rem;">
+                                        <button type="button" class="btn btn-primary btn-small" id="btnSalvarGestacao" onclick="salvarGestacao()">💾 Adicionar</button>
+                                        <button type="button" class="btn btn-secondary btn-small" onclick="cancelarFormGestacao()">Cancelar</button>
+                                    </div>
+                                </div>
+                                <div id="listaGestacoes" style="margin-top:0.75rem;"></div>
+                            </div>
+
                             <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 10px;">
                                 <button type="submit" class="btn btn-primary">💾 Salvar</button>
                             
@@ -844,6 +883,13 @@
                             </div>
                             <div style="font-size: 2rem;">🐄</div>
                         </div>
+                        <div class="item-box" onclick="gerarRelatorioPartos()" style="background: linear-gradient(135deg, #ffe4e6, #fecdd3); cursor: pointer;">
+                            <div>
+                                <div style="font-size: 1.2rem; font-weight: 700;">🐄 Histórico de Partos</div>
+                                <div style="color: #64748b; font-size: 0.9rem;">1º parto, intervalos e crias</div>
+                            </div>
+                            <div style="font-size: 2rem;">📈</div>
+                        </div>
                         <div class="item-box" onclick="gerarRelatorioSemFerro()" style="background: linear-gradient(135deg, #fed7aa, #fdba74); cursor: pointer;">
                             <div>
                                 <div style="font-size: 1.2rem; font-weight: 700;">🔓 Sem Ferro</div>
@@ -1159,6 +1205,8 @@ Exemplos de uso:
             renderizarTabela();
             atualizarSelects();
             renderListas();
+            atualizarSelectCria(false);
+            renderizarHistoricoGestacoes();
         }
         
         async function realizarLogin(event) {
@@ -1226,6 +1274,9 @@ Exemplos de uso:
         let configuracaoFazenda = { nome: '', proprietario: '', endereco: '', telefone: '', municipioUF: '', logo: '', favicon: '' };
         let animalAtualId = null;
         let reprodutorAtualId = null;
+        // Rascunho do histórico de gestações do animal aberto no formulário.
+        let gestacoesRascunho = [];
+        let gestacaoEditandoIndice = -1;
         let charts = {};
         let fotoAtual = null;
         let fotoAtualReprodutor = null;
@@ -1833,7 +1884,8 @@ Exemplos de uso:
                 peso: document.getElementById('peso').value.trim(),
                 gestante: document.getElementById('sexo').value === 'F' && document.getElementById('gestante').checked,
                 observacoes: document.getElementById('observacoes').value.trim(),
-                foto: fotoAtual || ''
+                foto: fotoAtual || '',
+                gestacoes: gestacoesRascunho.map(g => Object.assign({}, g))
             };
 
             // MARCAÇÃO AUTOMÁTICA: Se bezerro está mamando, marcar mãe
@@ -2135,6 +2187,75 @@ Exemplos de uso:
             return Math.max(0, diff / (1000 * 60 * 60 * 24 * 365));
         }
 
+        // ===== HISTÓRICO DE GESTAÇÕES E PARTOS =====
+        // Cada gestação é um evento: cobertura, parto, cria e observação.
+        // A idade do 1º parto e os intervalos são DERIVADOS, nunca digitados.
+        function hojeISO() {
+            const d = new Date();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `${d.getFullYear()}-${mm}-${dd}`;
+        }
+
+        function parseDataLocal(valor) {
+            if (!valor) return null;
+            const partes = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(valor));
+            const d = partes
+                ? new Date(Number(partes[1]), Number(partes[2]) - 1, Number(partes[3]))
+                : new Date(valor);
+            return isNaN(d.getTime()) ? null : d;
+        }
+
+        function diasEntre(inicio, fim) {
+            const a = parseDataLocal(inicio);
+            const b = parseDataLocal(fim);
+            if (!a || !b) return null;
+            return Math.round((b - a) / (1000 * 60 * 60 * 24));
+        }
+
+        function formatarPeriodo(dias) {
+            if (dias === null || dias === undefined || dias < 0) return '-';
+            if (dias < 30) return `${dias} dia(s)`;
+            const anos = Math.floor(dias / 365);
+            const meses = Math.floor((dias % 365) / 30);
+            if (anos > 0) return meses > 0 ? `${anos}a ${meses}m` : `${anos}a`;
+            return `${meses}m`;
+        }
+
+        function getGestacoesOrdenadas(animal) {
+            const lista = Array.isArray(animal && animal.gestacoes) ? animal.gestacoes.slice() : [];
+            return lista.sort((a, b) =>
+                String(a.dataParto || a.dataCobertura || '').localeCompare(String(b.dataParto || b.dataCobertura || ''))
+            );
+        }
+
+        function calcularMetricasGestacoes(animal, gestacoes) {
+            const lista = gestacoes || getGestacoesOrdenadas(animal);
+            const partos = lista.filter(g => g.dataParto)
+                .sort((a, b) => String(a.dataParto).localeCompare(String(b.dataParto)));
+            const intervalos = [];
+            for (let i = 1; i < partos.length; i++) {
+                const d = diasEntre(partos[i - 1].dataParto, partos[i].dataParto);
+                if (d !== null && d >= 0) intervalos.push(d);
+            }
+            const media = intervalos.length
+                ? Math.round(intervalos.reduce((s, d) => s + d, 0) / intervalos.length)
+                : null;
+            const ultimoParto = partos.length ? partos[partos.length - 1].dataParto : null;
+            return {
+                totalGestacoes: lista.length,
+                totalPartos: partos.length,
+                idadePrimeiroParto: partos.length && animal.dataNascimento
+                    ? diasEntre(animal.dataNascimento, partos[0].dataParto) : null,
+                primeiroParto: partos.length ? partos[0].dataParto : null,
+                ultimoParto,
+                diasDesdeUltimo: ultimoParto ? diasEntre(ultimoParto, hojeISO()) : null,
+                intervalos,
+                intervaloMedio: media,
+                emGestacao: lista.some(g => !g.dataParto)
+            };
+        }
+
                 // FILTROS RÁPIDOS - MÚLTIPLA SELEÇÃO
         let filtrosAtivos = new Set(['todos']);
         
@@ -2234,9 +2355,14 @@ Exemplos de uso:
                 return;
             }
             
-            // Limpar ID e número
+            // Limpar ID e número. O histórico reprodutivo NÃO deve ser copiado
+            // para um animal novo — cada animal tem sua própria gestação.
             animalAtualId = null;
             document.getElementById('numero').value = '';
+            gestacoesRascunho = [];
+            gestacaoEditandoIndice = -1;
+            cancelarFormGestacao();
+            renderizarHistoricoGestacoes();
             
             // Manter os outros campos preenchidos
             // Os dados já estão nos campos, só limpar ID
@@ -2329,6 +2455,13 @@ Exemplos de uso:
             document.getElementById('gestante').checked = a.gestante || false;
             document.getElementById('observacoes').value = a.observacoes || '';
             
+            // Carregar histórico de gestações/partos deste animal
+            gestacoesRascunho = Array.isArray(a.gestacoes) ? a.gestacoes.map(g => Object.assign({}, g)) : [];
+            gestacaoEditandoIndice = -1;
+            cancelarFormGestacao();
+            atualizarSelectCria(false);
+            renderizarHistoricoGestacoes();
+            
             // Carregar foto
             if (a.foto) {
                 fotoAtual = a.foto;
@@ -2351,6 +2484,190 @@ Exemplos de uso:
             document.getElementById('maeManual').style.display = 'none';
             document.getElementById('maeManual').value = '';
             removerFoto();
+            gestacoesRascunho = [];
+            gestacaoEditandoIndice = -1;
+            cancelarFormGestacao();
+            renderizarHistoricoGestacoes();
+        }
+
+        // ---------- HISTÓRICO DE GESTAÇÕES (UI) ----------
+        function atualizarSelectCria(manterSelecao) {
+            const sel = document.getElementById('gestacaoCria');
+            if (!sel) return;
+            const atual = manterSelecao ? sel.value : '';
+            sel.innerHTML = '<option value="">Não informada</option><option value="manual">✏️ Digitar manualmente...</option>';
+            animais
+                .filter(a => a.id !== animalAtualId)
+                .sort((a, b) => String(a.numero || '').localeCompare(String(b.numero || ''), undefined, { numeric: true }))
+                .forEach(a => {
+                    const opt = document.createElement('option');
+                    opt.value = String(a.numero || a.id);
+                    opt.textContent = `${a.numero} - ${a.nome || 'Sem nome'}`;
+                    sel.appendChild(opt);
+                });
+            sel.value = atual || '';
+            toggleCriaManual();
+        }
+
+        function toggleCriaManual() {
+            const sel = document.getElementById('gestacaoCria');
+            const manual = document.getElementById('gestacaoCriaManual');
+            if (sel && manual) {
+                manual.style.display = sel.value === 'manual' ? 'block' : 'none';
+                if (sel.value !== 'manual') manual.value = '';
+            }
+        }
+
+        function abrirFormGestacao(indice) {
+            const form = document.getElementById('formGestacao');
+            const btn = document.getElementById('btnSalvarGestacao');
+            if (!form) return;
+            const editando = typeof indice === 'number' && indice >= 0 && gestacoesRascunho[indice];
+            gestacaoEditandoIndice = editando ? indice : -1;
+            const g = editando ? gestacoesRascunho[indice] : {};
+            document.getElementById('gestacaoDataCobertura').value = g.dataCobertura || '';
+            document.getElementById('gestacaoDataParto').value = g.dataParto || '';
+            document.getElementById('gestacaoObservacao').value = g.observacao || '';
+            atualizarSelectCria(false);
+            const sel = document.getElementById('gestacaoCria');
+            const manual = document.getElementById('gestacaoCriaManual');
+            if (g.cria && Array.from(sel.options).some(o => o.value === g.cria)) {
+                sel.value = g.cria;
+                manual.value = '';
+            } else if (g.cria) {
+                sel.value = 'manual';
+                manual.value = g.cria;
+            } else {
+                sel.value = '';
+                manual.value = '';
+            }
+            toggleCriaManual();
+            if (btn) btn.textContent = editando ? '💾 Atualizar' : '💾 Adicionar';
+            form.style.display = 'block';
+            form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        function cancelarFormGestacao() {
+            const form = document.getElementById('formGestacao');
+            if (form) form.style.display = 'none';
+            gestacaoEditandoIndice = -1;
+        }
+
+        function salvarGestacao() {
+            const dataCobertura = document.getElementById('gestacaoDataCobertura').value;
+            const dataParto = document.getElementById('gestacaoDataParto').value;
+            const sel = document.getElementById('gestacaoCria');
+            const cria = sel.value === 'manual'
+                ? document.getElementById('gestacaoCriaManual').value.trim()
+                : sel.value;
+            const observacao = document.getElementById('gestacaoObservacao').value.trim();
+
+            if (!dataCobertura && !dataParto) {
+                alert('⚠️ Informe ao menos a data da cobertura ou a data do parto.');
+                return;
+            }
+            if (dataCobertura && dataParto && dataParto < dataCobertura) {
+                alert('⚠️ A data do parto não pode ser anterior à data da cobertura.');
+                return;
+            }
+            const nascimentoAnimal = document.getElementById('dataNascimento').value;
+            if (nascimentoAnimal && ((dataCobertura && dataCobertura < nascimentoAnimal) || (dataParto && dataParto < nascimentoAnimal))) {
+                alert('⚠️ Cobertura/parto não podem ser anteriores ao nascimento da mãe.');
+                return;
+            }
+
+            const anterior = gestacaoEditandoIndice >= 0 ? gestacoesRascunho[gestacaoEditandoIndice] : null;
+            const item = {
+                id: anterior && anterior.id ? anterior.id : Date.now().toString(),
+                dataCobertura,
+                dataParto,
+                cria,
+                observacao
+            };
+            if (gestacaoEditandoIndice >= 0) gestacoesRascunho[gestacaoEditandoIndice] = item;
+            else gestacoesRascunho.push(item);
+
+            const temGestacaoEmCurso = gestacoesRascunho.some(g => !g.dataParto);
+            const chkGestante = document.getElementById('gestante');
+            const chkLactante = document.getElementById('lactante');
+            if (chkGestante) chkGestante.checked = temGestacaoEmCurso;
+            if (dataParto && chkLactante && document.getElementById('sexo').value === 'F') {
+                chkLactante.checked = true;
+            }
+
+            cancelarFormGestacao();
+            renderizarHistoricoGestacoes();
+        }
+
+        function excluirGestacao(indice) {
+            const g = gestacoesRascunho[indice];
+            if (!g) return;
+            if (!confirm('🗑️ Excluir este registro de gestação/parto?')) return;
+            gestacoesRascunho.splice(indice, 1);
+            if (gestacaoEditandoIndice === indice) cancelarFormGestacao();
+            renderizarHistoricoGestacoes();
+        }
+
+        function renderizarHistoricoGestacoes() {
+            const resumo = document.getElementById('resumoGestacoes');
+            const lista = document.getElementById('listaGestacoes');
+            if (!resumo || !lista) return;
+
+            const nascimento = document.getElementById('dataNascimento').value;
+            const animalMock = { dataNascimento: nascimento, gestacoes: gestacoesRascunho };
+            const m = calcularMetricasGestacoes(animalMock, gestacoesRascunho);
+
+            const caixa = (titulo, valor, cor) => `
+                <div style="flex:1; min-width:120px; background:${cor}; padding:0.6rem 0.75rem; border-radius:0.5rem;">
+                    <div style="font-size:0.7rem; text-transform:uppercase; font-weight:700; color:#64748b;">${titulo}</div>
+                    <div style="font-size:1.05rem; font-weight:800; color:#1e293b;">${esc(valor)}</div>
+                </div>`;
+            resumo.innerHTML = `<div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+                ${caixa('Partos', m.totalPartos, '#eff6ff')}
+                ${caixa('1º parto', m.primeiroParto ? `${formatarPeriodo(m.idadePrimeiroParto)} (${m.primeiroParto})` : '-', '#f0fdf4')}
+                ${caixa('Intervalo médio', formatarPeriodo(m.intervaloMedio), '#fef3c7')}
+                ${caixa('Último parto', m.ultimoParto ? `${m.ultimoParto} · ${formatarPeriodo(m.diasDesdeUltimo)}` : '-', '#fdf2f8')}
+            </div>`;
+
+            if (gestacoesRascunho.length === 0) {
+                lista.innerHTML = '<div style="font-size:0.85rem; color:#94a3b8; padding:0.5rem 0;">Nenhuma gestação registrada. Clique em “Registrar” para adicionar.</div>';
+                return;
+            }
+
+            const ordenados = gestacoesRascunho
+                .map((g, idx) => ({ g, idx }))
+                .sort((a, b) => String(a.g.dataParto || a.g.dataCobertura || '').localeCompare(String(b.g.dataParto || b.g.dataCobertura || '')));
+
+            let partoAnterior = null;
+            let html = '';
+            let ordem = 0;
+            ordenados.forEach(({ g, idx }) => {
+                if (g.dataParto) ordem++;
+                const diasGestacao = g.dataCobertura && g.dataParto ? diasEntre(g.dataCobertura, g.dataParto) : null;
+                const idadeNoParto = g.dataParto && nascimento ? diasEntre(nascimento, g.dataParto) : null;
+                const intervalo = g.dataParto && partoAnterior ? diasEntre(partoAnterior, g.dataParto) : null;
+                if (g.dataParto) partoAnterior = g.dataParto;
+
+                html += `<div style="background:white; border:1px solid #e2e8f0; border-left:4px solid ${g.dataParto ? '#10b981' : '#f59e0b'}; border-radius:0.5rem; padding:0.7rem; margin-bottom:0.5rem;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                        <strong style="color:#1e293b;">${g.dataParto ? `${ordem}º parto` : '🤰 Em gestação'}</strong>
+                        <span style="display:flex; gap:0.35rem;">
+                            <button type="button" class="btn btn-warning btn-small" onclick="abrirFormGestacao(${idx})">✏️</button>
+                            <button type="button" class="btn btn-danger btn-small" onclick="excluirGestacao(${idx})">🗑️</button>
+                        </span>
+                    </div>
+                    <div style="font-size:0.82rem; color:#475569; margin-top:0.4rem; line-height:1.6;">
+                        ${g.dataCobertura ? `Cobertura: <strong>${esc(g.dataCobertura)}</strong><br>` : ''}
+                        ${g.dataParto ? `Parto: <strong>${esc(g.dataParto)}</strong><br>` : ''}
+                        ${g.cria ? `Cria: <strong>${esc(g.cria)}</strong><br>` : ''}
+                        ${diasGestacao !== null ? `Duração da gestação: <strong>${esc(formatarPeriodo(diasGestacao))}</strong><br>` : ''}
+                        ${idadeNoParto !== null ? `Idade da mãe no parto: <strong>${esc(formatarPeriodo(idadeNoParto))}</strong><br>` : ''}
+                        ${intervalo !== null ? `Intervalo desde o parto anterior: <strong>${esc(formatarPeriodo(intervalo))}</strong><br>` : ''}
+                        ${g.observacao ? `Obs.: ${esc(g.observacao)}` : ''}
+                    </div>
+                </div>`;
+            });
+            lista.innerHTML = html;
         }
 
         function toggleBrinco() {
@@ -4034,6 +4351,92 @@ Exemplos de uso:
             });
             html += '</div>';
             document.getElementById('conteudoRelatorio').innerHTML = html;
+        }
+
+        function gerarRelatorioPartos() {
+            const base = aplicarFiltrosRelatorios(animais);
+            const comHistorico = base.filter(a =>
+                (Array.isArray(a.gestacoes) && a.gestacoes.length > 0) || a.gestante
+            );
+            if (comHistorico.length === 0) {
+                return alert('⚠️ Nenhum animal com gestações/partos registrados.');
+            }
+
+            document.getElementById('tituloRelatorio').innerText = '🐄 Histórico de Gestações e Partos';
+            document.getElementById('previewRelatorio').style.display = 'block';
+
+            let totalPartos = 0;
+            const idadesPrimeiro = [];
+            const todosIntervalos = [];
+            const linhas = [];
+
+            ordenarAnimaisPorNumero(comHistorico).forEach(a => {
+                const gestacoes = getGestacoesOrdenadas(a);
+                const m = calcularMetricasGestacoes(a, gestacoes);
+                totalPartos += m.totalPartos;
+                if (m.idadePrimeiroParto !== null) idadesPrimeiro.push(m.idadePrimeiroParto);
+                todosIntervalos.push(...m.intervalos);
+
+                let detalhes = '';
+                let partoAnterior = null;
+                gestacoes.forEach(g => {
+                    const intervalo = g.dataParto && partoAnterior ? diasEntre(partoAnterior, g.dataParto) : null;
+                    if (g.dataParto) partoAnterior = g.dataParto;
+                    detalhes += `<div style="padding:0.45rem 0; border-bottom:1px dashed #e2e8f0;">
+                        <strong>${g.dataParto ? '🐄 Parto' : '🤰 Em gestação'}</strong>
+                        ${g.dataCobertura ? ` · Cobertura: ${esc(g.dataCobertura)}` : ''}
+                        ${g.dataParto ? ` · Parto: ${esc(g.dataParto)}` : ''}
+                        ${g.cria ? ` · Cria: ${esc(g.cria)}` : ''}
+                        ${intervalo !== null ? ` · Intervalo: ${esc(formatarPeriodo(intervalo))}` : ''}
+                        ${g.observacao ? `<br><span style="color:#64748b;">${esc(g.observacao)}</span>` : ''}
+                    </div>`;
+                });
+
+                linhas.push(`<div style="background:white; border-radius:0.7rem; padding:1rem; margin-bottom:0.75rem; border-left:4px solid #f43f5e;">
+                    <div style="display:flex; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                        <div>
+                            <strong style="font-size:1.05rem;">${esc(a.numero)} - ${esc(a.nome || '-')}</strong>
+                            <div style="color:#64748b; font-size:0.85rem; margin-top:0.25rem;">
+                                ${esc(a.raca)} · ${esc(a.local)} · ${a.dataNascimento ? `Nasc.: ${esc(a.dataNascimento)}` : 'Sem nascimento'}
+                            </div>
+                        </div>
+                        <div style="text-align:right; font-size:0.85rem; color:#334155; line-height:1.7;">
+                            <div><strong>${m.totalPartos}</strong> parto(s)</div>
+                            <div>1º parto: <strong>${m.primeiroParto ? esc(formatarPeriodo(m.idadePrimeiroParto)) : '-'}</strong></div>
+                            <div>Intervalo médio: <strong>${esc(formatarPeriodo(m.intervaloMedio))}</strong></div>
+                            <div>Último: <strong>${m.ultimoParto ? esc(m.ultimoParto) : '-'}</strong></div>
+                        </div>
+                    </div>
+                    ${detalhes ? `<details style="margin-top:0.6rem;"><summary style="cursor:pointer; color:#0369a1; font-size:0.85rem;">Ver ${gestacoes.length} registro(s)</summary><div style="margin-top:0.5rem;">${detalhes}</div></details>` : ''}
+                </div>`);
+            });
+
+            const mediaIdades = idadesPrimeiro.length
+                ? Math.round(idadesPrimeiro.reduce((s, d) => s + d, 0) / idadesPrimeiro.length) : null;
+            const mediaIntervalos = todosIntervalos.length
+                ? Math.round(todosIntervalos.reduce((s, d) => s + d, 0) / todosIntervalos.length) : null;
+
+            const resumo = `
+                <div style="display:flex; gap:0.75rem; flex-wrap:wrap; margin-bottom:1.25rem;">
+                    <div style="flex:1; min-width:140px; background:#ffe4e6; padding:0.9rem; border-radius:0.6rem;">
+                        <div style="font-size:0.75rem; color:#9f1239; font-weight:700;">ANIMAIS COM HISTÓRICO</div>
+                        <div style="font-size:1.5rem; font-weight:800;">${comHistorico.length}</div>
+                    </div>
+                    <div style="flex:1; min-width:140px; background:#dcfce7; padding:0.9rem; border-radius:0.6rem;">
+                        <div style="font-size:0.75rem; color:#166534; font-weight:700;">TOTAL DE PARTOS</div>
+                        <div style="font-size:1.5rem; font-weight:800;">${totalPartos}</div>
+                    </div>
+                    <div style="flex:1; min-width:140px; background:#dbeafe; padding:0.9rem; border-radius:0.6rem;">
+                        <div style="font-size:0.75rem; color:#1e40af; font-weight:700;">IDADE MÉDIA 1º PARTO</div>
+                        <div style="font-size:1.5rem; font-weight:800;">${esc(formatarPeriodo(mediaIdades))}</div>
+                    </div>
+                    <div style="flex:1; min-width:140px; background:#fef3c7; padding:0.9rem; border-radius:0.6rem;">
+                        <div style="font-size:0.75rem; color:#92400e; font-weight:700;">INTERVALO MÉDIO</div>
+                        <div style="font-size:1.5rem; font-weight:800;">${esc(formatarPeriodo(mediaIntervalos))}</div>
+                    </div>
+                </div>`;
+
+            document.getElementById('conteudoRelatorio').innerHTML = resumo + linhas.join('');
         }
 
         function gerarRelatorioSemFerro() {
@@ -5861,6 +6264,46 @@ Exemplos de uso:
                     }
                     doc.text(`• ${h.data} - ${h.tipo}: ${h.descricao}`, margemEsq + 5, y);
                     y += 5;
+                });
+            }
+            
+            // Histórico de Gestações / Partos
+            const gestacoes = getGestacoesOrdenadas(animal);
+            if (gestacoes.length > 0) {
+                const m = calcularMetricasGestacoes(animal, gestacoes);
+                y += 10;
+                doc.setFont(undefined, 'bold');
+                doc.text('HISTORICO DE GESTACOES E PARTOS', margemEsq, y);
+                y += 8;
+                doc.setFont(undefined, 'normal');
+                doc.setFontSize(10);
+                doc.text(`Partos: ${m.totalPartos} | 1o parto: ${m.primeiroParto || '-'} (${m.primeiroParto ? formatarPeriodo(m.idadePrimeiroParto) : '-'})`, margemEsq + 5, y);
+                y += 5;
+                doc.text(`Intervalo medio: ${formatarPeriodo(m.intervaloMedio)} | Ultimo parto: ${m.ultimoParto || '-'}`, margemEsq + 5, y);
+                y += 7;
+
+                let partoAnterior = null;
+                let ordem = 0;
+                gestacoes.forEach(g => {
+                    if (y > 270) {
+                        doc.addPage();
+                        y = 20;
+                    }
+                    if (g.dataParto) ordem++;
+                    const intervalo = g.dataParto && partoAnterior ? diasEntre(partoAnterior, g.dataParto) : null;
+                    if (g.dataParto) partoAnterior = g.dataParto;
+                    const titulo = g.dataParto ? `${ordem}o parto` : 'Em gestacao';
+                    const datas = [
+                        g.dataCobertura ? `Cobertura: ${g.dataCobertura}` : '',
+                        g.dataParto ? `Parto: ${g.dataParto}` : '',
+                        g.cria ? `Cria: ${g.cria}` : ''
+                    ].filter(Boolean).join(' | ');
+                    doc.text(`${titulo}${datas ? ' - ' + datas : ''}`, margemEsq + 5, y);
+                    y += 5;
+                    if (intervalo !== null) {
+                        doc.text(`   Intervalo desde o parto anterior: ${formatarPeriodo(intervalo)}`, margemEsq + 5, y);
+                        y += 5;
+                    }
                 });
             }
             
