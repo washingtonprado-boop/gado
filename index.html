@@ -353,6 +353,7 @@
                                     <h3 style="margin:0; color:#1e40af; font-size:1rem;">🤰 Gestações e Partos</h3>
                                     <span style="display:flex; gap:0.4rem; flex-wrap:wrap;">
                                         <button type="button" class="btn btn-secondary btn-small" onclick="abrirPainelVinculos()" title="Valida e corrige o vínculo das crias mamando com as mães">🔄 Validar vínculos</button>
+                                        <button type="button" class="btn btn-secondary btn-small" onclick="numerarFilhasDasMatrizes()" title="Numera as filhas de cada matriz: cria 1 é a mais velha, cria 2 a seguinte">🔢 Numerar filhas</button>
                                         <button type="button" class="btn btn-secondary btn-small" onclick="abrirFormGestacao()">➕ Registrar</button>
                                     </span>
                                 </div>
@@ -1204,7 +1205,9 @@ Exemplos de uso:
                     <thead>
                         <tr style="background:#f1f5f9; text-align:left;">
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Cria</th>
+                            <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Filha nº</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Mãe gravada</th>
+                            <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Mãe encontrada</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Corrigir mãe</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Nascimento</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Situação</th>
@@ -1214,7 +1217,8 @@ Exemplos de uso:
                     <tbody id="corpoPainelVinculos"></tbody>
                 </table>
             </div>
-            <div style="display:flex; justify-content:flex-end; margin-top:1rem;">
+            <div style="display:flex; justify-content:space-between; gap:0.5rem; margin-top:1rem; flex-wrap:wrap;">
+                <button type="button" class="btn btn-warning btn-small" onclick="limparLactantesSemCriaMamando()" title="Remove Amamentando de fêmeas sem nenhuma cria marcada como Mamando">🧹 Limpar lactantes sem cria mamando</button>
                 <button type="button" class="btn btn-primary btn-small" onclick="vincularMamandoNoCadastro(true).then(renderizarPainelVinculos)">🔄 Vincular todos os válidos</button>
             </div>
         </div>
@@ -2299,6 +2303,33 @@ Exemplos de uso:
             return numeros.length ? Math.max(...numeros) + 1 : partos.length + 1;
         }
 
+        // Número efetivo do parto: respeita o valor digitado pelo usuário.
+        // Quando nenhum número foi informado no histórico, usa a ordem
+        // cronológica — assim, uma matriz com um único parto mostra "1º parto".
+        function numeroPartoExibicao(g, contexto) {
+            const itens = Array.isArray(contexto) ? contexto : [];
+            const explicitos = itens
+                .map(item => parseInt(item.numeroParto, 10))
+                .filter(n => !isNaN(n) && n > 0);
+            const proprio = parseInt(g && g.numeroParto, 10);
+            if (!isNaN(proprio) && proprio > 0) return proprio;
+            if (explicitos.length) return null;
+            const partos = itens.filter(item => item.dataParto)
+                .slice()
+                .sort((a, b) => String(a.dataParto).localeCompare(String(b.dataParto)));
+            const posicao = partos.indexOf(g);
+            return posicao >= 0 ? posicao + 1 : null;
+        }
+
+        // Exibe datas em padrão brasileiro; o valor gravado continua ISO (aaaa-mm-dd).
+        function formatarDataBR(valor) {
+            if (valor === null || valor === undefined || valor === '') return '';
+            const texto = String(valor).trim();
+            if (/^\d{2}\/\d{2}\/\d{4}$/.test(texto)) return texto;
+            const partes = /^(\d{4})-(\d{2})-(\d{2})/.exec(texto);
+            return partes ? `${partes[3]}/${partes[2]}/${partes[1]}` : texto;
+        }
+
         function normalizarTexto(valor) {
             return String(valor || '')
                 .normalize('NFD')
@@ -2307,29 +2338,121 @@ Exemplos de uso:
                 .trim();
         }
 
-        // Localiza a mãe pelo id, número ou nome. Aceita também valores antigos
-        // digitados à mão, como "12 - Nome" ou "Nome (12)".
-        function encontrarAnimalPorReferencia(referencia, idExcluido) {
-            if (referencia === null || referencia === undefined) return null;
+        // Resolve a referência da mãe por correspondência EXATA (id, número ou nome).
+        // Antes havia busca por substring, que ligava a cria à fêmea errada.
+        // Retorna também os candidatos para sinalizar valores ambíguos no painel.
+        function resolverReferenciaAnimal(referencia, idExcluido) {
+            const vazio = { animal: null, candidatos: [], ambiguo: false };
+            if (referencia === null || referencia === undefined) return vazio;
+            const candidatosBase = animais.filter(a => a.id !== idExcluido);
+            const resultado = (lista) => ({
+                animal: lista.length ? lista[0] : null,
+                candidatos: lista,
+                ambiguo: lista.length > 1
+            });
+
             if (typeof referencia === 'object') {
-                return animais.find(a => a.id !== idExcluido && a.id === referencia.id) || null;
+                if (referencia.id) {
+                    const porId = candidatosBase.filter(a => a.id === referencia.id);
+                    if (porId.length) return resultado(porId);
+                }
+                if (referencia.numero !== undefined && String(referencia.numero).trim()) {
+                    const n = parseInt(referencia.numero, 10);
+                    const porNumero = candidatosBase.filter(a => parseInt(a.numero, 10) === n);
+                    if (porNumero.length) return resultado(porNumero);
+                }
+                if (referencia.nome) {
+                    const nome = normalizarTexto(referencia.nome);
+                    const porNome = candidatosBase.filter(a => normalizarTexto(a.nome) === nome && nome);
+                    if (porNome.length) return resultado(porNome);
+                }
+                return vazio;
             }
+
             const txt = String(referencia).trim();
-            if (!txt || txt === 'manual' || txt === 'desconhecido') return null;
+            if (!txt || /^(manual|desconhecido|sem mae|sem mae\??|sem m[aã]e)$/i.test(txt)) return vazio;
 
-            const txtNorm = normalizarTexto(txt);
-            const numeroMatch = txt.match(/\d+/);
-            const numeroRef = numeroMatch ? parseInt(numeroMatch[0], 10) : NaN;
+            // Número tem prioridade: "12", "0012", "12 - Nome", "Nome (12)".
+            const numeros = txt.match(/\d+/g) || [];
+            for (const token of numeros) {
+                const n = parseInt(token, 10);
+                if (isNaN(n)) continue;
+                const porNumero = candidatosBase.filter(a => parseInt(a.numero, 10) === n);
+                if (porNumero.length) return resultado(porNumero);
+            }
 
-            return animais.find(a => {
-                if (a.id === idExcluido) return false;
-                if (a.id === txt) return true;
-                if (!isNaN(numeroRef) && parseInt(a.numero, 10) === numeroRef) return true;
-                const nomeNorm = normalizarTexto(a.nome);
-                if (nomeNorm && nomeNorm === txtNorm) return true;
-                if (nomeNorm && txtNorm.includes(nomeNorm)) return true;
-                return false;
-            }) || null;
+            const alvo = normalizarTexto(txt);
+            const porNome = candidatosBase.filter(a => {
+                const nome = normalizarTexto(a.nome);
+                return nome && nome === alvo;
+            });
+            if (porNome.length) return resultado(porNome);
+
+            // Remove rótulos comuns ("Mãe: 12", "Nome (12)") e tenta nome exato.
+            const semRotulo = alvo
+                .replace(/^(mae|m[aã]e|mamae|mam[aã]e)\s*[:\-]?\s*/, '')
+                .replace(/\s*\([^)]*\)\s*$/, '')
+                .replace(/\s*-\s*\d+\s*$/, '')
+                .trim();
+            if (semRotulo && semRotulo !== alvo) {
+                const porNome2 = candidatosBase.filter(a => normalizarTexto(a.nome) === semRotulo && semRotulo);
+                if (porNome2.length) return resultado(porNome2);
+            }
+            return vazio;
+        }
+
+        function encontrarAnimalPorReferencia(referencia, idExcluido) {
+            const r = resolverReferenciaAnimal(referencia, idExcluido);
+            return r.ambiguo ? null : r.animal;
+        }
+
+        // Compara números de animais ignorando zeros à esquerda ("012" === "12").
+        function mesmoNumeroAnimal(a, b) {
+            if (a === null || a === undefined || b === null || b === undefined) return false;
+            const sa = String(a).trim();
+            const sb = String(b).trim();
+            if (sa === sb) return true;
+            const na = parseInt(sa, 10);
+            const nb = parseInt(sb, 10);
+            return !isNaN(na) && !isNaN(nb) && na === nb;
+        }
+
+        // Agrupa as fêmeas filhas por matriz, da mais velha para a mais nova.
+        function agruparFilhasPorMae() {
+            const mapa = new Map();
+            animais.forEach(a => {
+                if (a.sexo !== 'F' || !a.mae) return;
+                const mae = encontrarAnimalPorReferencia(a.mae, a.id);
+                if (!mae || mae.id === a.id) return;
+                if (!mapa.has(mae.id)) mapa.set(mae.id, []);
+                mapa.get(mae.id).push(a);
+            });
+            mapa.forEach(lista => lista.sort((x, y) => {
+                const dx = x.dataNascimento || '9999-12-31';
+                const dy = y.dataNascimento || '9999-12-31';
+                if (dx !== dy) return dx.localeCompare(dy);
+                return (parseInt(x.numero, 10) || 0) - (parseInt(y.numero, 10) || 0);
+            }));
+            return mapa;
+        }
+
+        // Posição da filha entre as irmãs da mesma matriz (1 = mais velha).
+        function ordemFilhaDaCria(filha) {
+            if (!filha || filha.sexo !== 'F') return null;
+            for (const lista of agruparFilhasPorMae().values()) {
+                const idx = lista.findIndex(a => a.id === filha.id);
+                if (idx >= 0) return idx + 1;
+            }
+            return null;
+        }
+
+        function filhaDoEvento(g) {
+            if (!g) return null;
+            if (g.criaId) {
+                const peloId = animais.find(a => a.id === g.criaId);
+                if (peloId) return peloId;
+            }
+            return animais.find(a => a.sexo === 'F' && mesmoNumeroAnimal(a.numero, g.cria)) || null;
         }
 
         // Cria/atualiza na mãe o evento de parto correspondente à cria cadastrada.
@@ -2341,7 +2464,8 @@ Exemplos de uso:
             const existente = mae.gestacoes.find(g => g.automatico && g.criaId === cria.id) ||
                 mae.gestacoes.find(g =>
                     String(g.dataParto || '') === String(cria.dataNascimento) &&
-                    String(g.cria || '') === String(cria.numero)
+                    (mesmoNumeroAnimal(g.cria, cria.numero) ||
+                     (g.criaNome && normalizarTexto(g.criaNome) === normalizarTexto(cria.nome)))
                 );
 
             const dados = {
@@ -2459,10 +2583,8 @@ Exemplos de uso:
                 } else {
                     jaVinculados++;
                 }
-                if (!mae.lactante) {
-                    mae.lactante = true;
-                    houveAlteracao = true;
-                }
+                // Não marcamos a mãe como lactante automaticamente: ter um parto
+                // vinculado não significa que ela esteja amamentando hoje.
             });
 
             const resumo = `Mamando: ${mamando.length} | Novos vínculos: ${vinculados} | Já vinculados: ${jaVinculados} | Sem mãe: ${semMae} | Sem nascimento: ${semData}`;
@@ -2517,7 +2639,8 @@ Exemplos de uso:
             return mae.gestacoes.some(g =>
                 (g.automatico && g.criaId === cria.id) ||
                 (String(g.dataParto || '') === String(cria.dataNascimento || '') &&
-                 String(g.cria || '') === String(cria.numero || ''))
+                 (mesmoNumeroAnimal(g.cria, cria.numero) ||
+                  (g.criaNome && normalizarTexto(g.criaNome) === normalizarTexto(cria.nome))))
             );
         }
 
@@ -2542,7 +2665,8 @@ Exemplos de uso:
             let html = '';
 
             mamando.forEach(cria => {
-                const mae = encontrarAnimalPorReferencia(cria.mae, cria.id);
+                const resolvido = resolverReferenciaAnimal(cria.mae, cria.id);
+                const mae = resolvido.ambiguo ? null : resolvido.animal;
                 const maeValida = mae && mae.sexo === 'F' && mae.id !== cria.id ? mae : null;
                 const vinculada = maeValida ? jaTemVinculoAutomatico(maeValida, cria) : false;
 
@@ -2550,6 +2674,8 @@ Exemplos de uso:
                 let cor;
                 if (!cria.mae) {
                     situacao = 'Campo Mãe vazio'; cor = '#dc2626'; contadores.semMae++;
+                } else if (resolvido.ambiguo) {
+                    situacao = 'Mãe ambígua — selecione'; cor = '#dc2626'; contadores.semMae++;
                 } else if (!maeValida) {
                     situacao = mae ? 'Referência não é fêmea' : 'Mãe não localizada'; cor = '#dc2626'; contadores.semMae++;
                 } else if (!cria.dataNascimento) {
@@ -2560,13 +2686,19 @@ Exemplos de uso:
                     situacao = '⏳ Pode vincular'; cor = '#2563eb'; contadores.pendente++;
                 }
 
+                const encontrada = resolvido.ambiguo
+                    ? `${resolvido.candidatos.length} homônimos`
+                    : (mae ? `${mae.numero} - ${mae.nome || 'Sem nome'}` : '—');
+
                 const opcoes = femeas.filter(f => f.id !== cria.id).map(f =>
                     `<option value="${esc(f.id)}"${maeValida && maeValida.id === f.id ? ' selected' : ''}>${esc(f.numero)} - ${esc(f.nome || 'Sem nome')}</option>`
                 ).join('');
 
                 html += `<tr style="border-bottom:1px solid #e2e8f0;">
                     <td style="padding:0.55rem;"><strong>${esc(cria.numero)}</strong><br><span style="color:#64748b;">${esc(cria.nome || '-')}</span></td>
-                    <td style="padding:0.55rem;"><code style="background:#f1f5f9; padding:0.15rem 0.35rem; border-radius:0.25rem;">${esc(cria.mae || '(vazio)')}</code></td>
+                    <td style="padding:0.55rem; text-align:center; font-weight:700; color:#7c3aed;">${esc(ordemFilhaDaCria(cria) || '-')}</td>
+                    <td style="padding:0.55rem;"><code style="background:#f1f5f9; padding:0.15rem 0.35rem; border-radius:0.25rem;">${esc(cria.mae ? (typeof cria.mae === 'object' ? JSON.stringify(cria.mae) : cria.mae) : '(vazio)')}</code></td>
+                    <td style="padding:0.55rem;">${esc(encontrada)}</td>
                     <td style="padding:0.55rem;">
                         <select id="selMae_${esc(cria.id)}" style="max-width:220px; padding:0.35rem; border:1px solid #cbd5e1; border-radius:0.35rem;">
                             <option value="">— selecionar mãe —</option>
@@ -2599,54 +2731,174 @@ Exemplos de uso:
 
             const sel = document.getElementById('selMae_' + id);
             const dataInput = document.getElementById('dataNasc_' + id);
-            const maeId = sel ? sel.value : cria.mae;
-            const novaData = dataInput ? dataInput.value : cria.dataNascimento;
+            // Placeholder vazio NÃO apaga a mãe atual: só troca se o usuário escolheu.
+            const maeEscolhidaId = sel && sel.value ? sel.value : null;
+            const novaData = dataInput ? dataInput.value : (cria.dataNascimento || '');
+            const backupCria = JSON.parse(JSON.stringify(cria));
 
-            let alterouCria = false;
-            if (String(maeId || '') !== String(cria.mae || '')) {
-                cria.mae = maeId;
-                alterouCria = true;
+            const snapshots = new Map();
+            const guardar = a => {
+                if (a && a.id !== cria.id && !snapshots.has(a.id)) {
+                    snapshots.set(a.id, { alvo: a, backup: JSON.parse(JSON.stringify(a)) });
+                }
+            };
+
+            if (maeEscolhidaId && String(maeEscolhidaId) !== String(cria.mae || '')) {
+                // Snapshot antes de remover: a mãe antiga também será gravada.
+                animais.forEach(a => {
+                    if (Array.isArray(a.gestacoes) && a.gestacoes.some(g => g.automatico && g.criaId === cria.id)) {
+                        guardar(a);
+                    }
+                });
+                removerPartosAutomaticosDaCria(cria.id, maeEscolhidaId);
+                cria.mae = maeEscolhidaId;
             }
             if (String(novaData || '') !== String(cria.dataNascimento || '')) {
                 cria.dataNascimento = novaData;
-                alterouCria = true;
             }
 
-            if (alterouCria) {
-                const ok = await salvarAnimalOnline(cria);
-                if (!ok) {
-                    avisar('❌ Falha ao salvar a correção da cria.', 'erro');
-                    return;
-                }
+            const resolvido = resolverReferenciaAnimal(cria.mae, cria.id);
+            const mae = resolvido.ambiguo ? null : resolvido.animal;
+            const maeValida = mae && mae.sexo === 'F' && mae.id !== cria.id ? mae : null;
+            if (!maeValida || !cria.dataNascimento) {
+                avisar('⚠️ Selecione uma mãe válida e informe a data de nascimento. Nada foi salvo.', 'erro');
+                renderizarPainelVinculos();
+                return;
             }
+            guardar(maeValida);
 
-            const mae = encontrarAnimalPorReferencia(cria.mae, cria.id);
-            if (!mae || mae.sexo !== 'F' || !cria.dataNascimento) {
-                avisar('⚠️ Selecione uma mãe válida e informe a data de nascimento.', 'erro');
+            const mudouParto = vincularPartoAutomatico(maeValida, cria);
+            // A correção do vínculo não altera o estado de lactação da mãe.
+
+            const alvos = [{ alvo: cria, backup: backupCria }];
+            snapshots.forEach(item => alvos.push(item));
+            const paraSalvar = alvos.filter(item => JSON.stringify(item.alvo) !== JSON.stringify(item.backup));
+
+            if (!paraSalvar.length) {
+                avisar(`✅ Vínculo de ${cria.numero} já estava correto.`);
                 renderizarPainelVinculos();
                 return;
             }
 
-            const backup = JSON.parse(JSON.stringify(mae));
-            const mudou = vincularPartoAutomatico(mae, cria);
-            if (!mae.lactante) mae.lactante = true;
-
-            if (mudou || backup.lactante !== true) {
-                const okMae = await salvarAnimalOnline(mae);
-                if (!okMae) {
-                    const idx = animais.findIndex(x => x.id === mae.id);
-                    if (idx !== -1) animais[idx] = backup;
-                    avisar('❌ Falha ao salvar o vínculo na mãe.', 'erro');
-                    renderizarPainelVinculos();
-                    return;
+            const resultados = [];
+            for (const item of paraSalvar) {
+                resultados.push(await salvarAnimalOnline(item.alvo));
+            }
+            if (!resultados.every(Boolean)) {
+                for (const item of paraSalvar) {
+                    await salvarAnimalOnline(item.backup);
                 }
+                alvos.forEach(item => {
+                    const idx = animais.findIndex(x => x.id === item.backup.id);
+                    if (idx !== -1) animais[idx] = item.backup;
+                });
+                avisar('❌ Falha ao salvar. Alterações revertidas.', 'erro');
+                renderizarPainelVinculos();
+                return;
             }
 
-            avisar(mudou
-                ? `✅ ${cria.numero} vinculada à mãe ${mae.numero}.`
-                : `✅ Vínculo de ${cria.numero} já estava correto.`);
+            avisar(mudouParto
+                ? `✅ ${cria.numero} vinculada à mãe ${maeValida.numero}.`
+                : `✅ Correção de ${cria.numero} salva.`);
             renderizarTabela();
             renderizarPainelVinculos();
+        }
+
+        // Limpa o status "Amamentando" (lactante) deixado por versões anteriores
+        // em fêmeas que não têm nenhuma cria marcada como Mamando.
+        async function limparLactantesSemCriaMamando() {
+            const mamandoIds = new Set(animais
+                .filter(a => a.amamentando === true || a.amamentando === 'true' ||
+                    a.amamentando === 1 || a.amamentando === 'Sim')
+                .map(a => a.id));
+
+            const paraLimpar = animais.filter(a => {
+                if (a.sexo !== 'F' || !a.lactante) return false;
+                const gestacoes = Array.isArray(a.gestacoes) ? a.gestacoes : [];
+                return !gestacoes.some(g => {
+                    if (g.criaId && mamandoIds.has(g.criaId)) return true;
+                    const cria = (g.criaId && animais.find(c => c.id === g.criaId)) ||
+                        animais.find(c => mesmoNumeroAnimal(c.numero, g.cria));
+                    return !!(cria && mamandoIds.has(cria.id));
+                });
+            });
+
+            if (!paraLimpar.length) {
+                avisar('✅ Nenhuma fêmea lactante sem cria mamando.');
+                return;
+            }
+
+            const numeros = paraLimpar.map(a => a.numero).join(', ');
+            if (!confirm(`Desmarcar "🤱 Amamentando" destas fêmeas?\n\n${numeros}\n\nElas não têm nenhuma cria marcada como Mamando no sistema.`)) return;
+
+            const backups = paraLimpar.map(a => ({ alvo: a, backup: JSON.parse(JSON.stringify(a)) }));
+            paraLimpar.forEach(a => { a.lactante = false; });
+
+            const resultados = [];
+            for (const item of backups) {
+                resultados.push(await salvarAnimalOnline(item.alvo));
+            }
+            if (!resultados.every(Boolean)) {
+                for (const item of backups) {
+                    await salvarAnimalOnline(item.backup);
+                    const idx = animais.findIndex(x => x.id === item.backup.id);
+                    if (idx !== -1) animais[idx] = item.backup;
+                }
+                avisar('❌ Falha ao limpar. Alterações revertidas.', 'erro');
+                return;
+            }
+
+            avisar(`✅ "Amamentando" removido de ${paraLimpar.length} fêmea(s): ${numeros}.`);
+            renderizarTabela();
+            renderizarPainelVinculos();
+        }
+
+        // Numera as filhas de cada matriz: a mais velha vira "cria 1", a próxima "cria 2".
+        async function numerarFilhasDasMatrizes() {
+            const mapa = agruparFilhasPorMae();
+            const mudancas = [];
+            mapa.forEach((lista, maeId) => {
+                lista.forEach((filha, idx) => {
+                    const desejado = idx + 1;
+                    if (parseInt(filha.ordemFilha, 10) !== desejado) {
+                        const mae = animais.find(a => a.id === maeId);
+                        mudancas.push({
+                            alvo: filha,
+                            backup: JSON.parse(JSON.stringify(filha)),
+                            ordem: desejado,
+                            mae: mae ? `${mae.numero} - ${mae.nome || 'Sem nome'}` : maeId
+                        });
+                    }
+                });
+            });
+
+            if (!mudancas.length) {
+                avisar('✅ Número das filhas já está correto.');
+                return;
+            }
+
+            const linhas = mudancas.map(m => `Cria ${m.ordem}: ${m.alvo.numero} (matriz ${m.mae})`);
+            if (!confirm(`Numerar ${mudancas.length} filha(s)?\n\n${linhas.join('\n')}\n\nA mais velha de cada matriz será "cria 1", a próxima "cria 2" e assim por diante.`)) return;
+
+            mudancas.forEach(m => { m.alvo.ordemFilha = m.ordem; });
+            const resultados = [];
+            for (const m of mudancas) {
+                resultados.push(await salvarAnimalOnline(m.alvo));
+            }
+            if (!resultados.every(Boolean)) {
+                for (const m of mudancas) {
+                    await salvarAnimalOnline(m.backup);
+                    const idx = animais.findIndex(x => x.id === m.backup.id);
+                    if (idx !== -1) animais[idx] = m.backup;
+                }
+                avisar('❌ Falha ao numerar filhas. Alterações revertidas.', 'erro');
+                return;
+            }
+
+            avisar(`✅ ${mudancas.length} filha(s) numerada(s).`);
+            renderizarTabela();
+            renderizarPainelVinculos();
+            renderizarHistoricoGestacoes();
         }
 
         function calcularMetricasGestacoes(animal, gestacoes) {
@@ -2662,10 +2914,10 @@ Exemplos de uso:
                 ? Math.round(intervalos.reduce((s, d) => s + d, 0) / intervalos.length)
                 : null;
             const ultimoParto = partos.length ? partos[partos.length - 1].dataParto : null;
-            // "1º parto" só é válido se o evento estiver marcado como nº 1.
-            // Matrizes com partos anteriores fora do sistema não recebem idade inventada.
-            const primeiroRegistrado = partos.find(g => parseInt(g.numeroParto, 10) === 1) || null;
-            const numeros = partos.map(g => parseInt(g.numeroParto, 10))
+            // Se há só um parto (ou nenhum número foi digitado), a ordem
+            // cronológica define o 1º parto. Números digitados têm prioridade.
+            const primeiroRegistrado = partos.find(g => numeroPartoExibicao(g, lista) === 1) || null;
+            const numeros = partos.map(g => numeroPartoExibicao(g, lista))
                 .filter(n => !isNaN(n) && n > 0);
             return {
                 totalGestacoes: lista.length,
@@ -3084,9 +3336,9 @@ Exemplos de uso:
                 </div>`;
             resumo.innerHTML = `<div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
                 ${caixa('Partos', m.totalPartos, '#eff6ff')}
-                ${caixa('1º parto', m.primeiroParto ? `${formatarPeriodo(m.idadePrimeiroParto)} (${m.primeiroParto})` : 'não informado', '#f0fdf4')}
+                ${caixa('1º parto', m.primeiroParto ? `${formatarPeriodo(m.idadePrimeiroParto)} (${formatarDataBR(m.primeiroParto)})` : 'não informado', '#f0fdf4')}
                 ${caixa('Intervalo médio', formatarPeriodo(m.intervaloMedio), '#fef3c7')}
-                ${caixa('Último parto', m.ultimoParto ? `${m.ultimoParto} · ${formatarPeriodo(m.diasDesdeUltimo)}` : '-', '#fdf2f8')}
+                ${caixa('Último parto', m.ultimoParto ? `${formatarDataBR(m.ultimoParto)} · ${formatarPeriodo(m.diasDesdeUltimo)}` : '-', '#fdf2f8')}
             </div>`;
 
             if (gestacoesRascunho.length === 0) {
@@ -3107,7 +3359,7 @@ Exemplos de uso:
                 const idadeNoParto = g.dataParto && nascimento ? diasEntre(nascimento, g.dataParto) : null;
                 const intervalo = g.dataParto && partoAnterior ? diasEntre(partoAnterior, g.dataParto) : null;
                 if (g.dataParto) partoAnterior = g.dataParto;
-                const numeroParto = parseInt(g.numeroParto, 10);
+                const numeroParto = numeroPartoExibicao(g, gestacoesRascunho);
                 const tituloParto = g.dataParto
                     ? (numeroParto > 0 ? `${numeroParto}º parto` : `Parto ${ordem} (nº não informado)`)
                     : '🤰 Em gestação';
@@ -3122,9 +3374,9 @@ Exemplos de uso:
                     </div>
                     <div style="font-size:0.82rem; color:#475569; margin-top:0.4rem; line-height:1.6;">
                         ${g.dataParto && g.numeroParto ? `Nº do parto: <strong>${esc(g.numeroParto)}º</strong><br>` : ''}
-                        ${g.dataCobertura ? `Cobertura: <strong>${esc(g.dataCobertura)}</strong><br>` : ''}
-                        ${g.dataParto ? `Parto: <strong>${esc(g.dataParto)}</strong><br>` : ''}
-                        ${g.cria ? `Cria: <strong>${esc(g.cria)}${g.criaNome ? ' - ' + esc(g.criaNome) : ''}</strong>${g.automatico ? ' <span style="color:#64748b; font-size:0.75rem;">(automático)</span>' : ''}<br>` : ''}
+                        ${g.dataCobertura ? `Cobertura: <strong>${esc(formatarDataBR(g.dataCobertura))}</strong><br>` : ''}
+                        ${g.dataParto ? `Parto: <strong>${esc(formatarDataBR(g.dataParto))}</strong><br>` : ''}
+                        ${g.cria ? `Cria: <strong>${ordemFilhaDaCria(filhaDoEvento(g)) ? `Cria ${ordemFilhaDaCria(filhaDoEvento(g))} — ` : ''}${esc(g.cria)}${g.criaNome ? ' - ' + esc(g.criaNome) : ''}</strong>${g.automatico ? ' <span style="color:#64748b; font-size:0.75rem;">(automático)</span>' : ''}<br>` : ''}
                         ${diasGestacao !== null ? `Duração da gestação: <strong>${esc(formatarPeriodo(diasGestacao))}</strong><br>` : ''}
                         ${idadeNoParto !== null ? `Idade da mãe no parto: <strong>${esc(formatarPeriodo(idadeNoParto))}</strong><br>` : ''}
                         ${intervalo !== null ? `Intervalo desde o parto anterior: <strong>${esc(formatarPeriodo(intervalo))}</strong><br>` : ''}
@@ -4757,7 +5009,7 @@ Exemplos de uso:
                         <div>
                             <strong style="font-size:1.1rem;">${esc(a.numero)} - ${esc(a.nome || '-')}</strong>
                             <div style="color:#64748b; font-size:0.9rem; margin-top:0.3rem;">
-                                ${esc(a.raca)} | ${esc(a.local)} | ${esc(a.proprietario || '-')} | Mãe: ${esc(nomeMae(a))}
+                                ${esc(a.raca)} | ${esc(a.local)} | ${esc(a.proprietario || '-')} | Mãe: ${esc(nomeMae(a))} | Filha nº: ${esc(ordemFilhaDaCria(a) || '-')}
                             </div>
                         </div>
                         <div style="text-align:right;">
@@ -4847,11 +5099,13 @@ Exemplos de uso:
                 gestacoes.forEach(g => {
                     const intervalo = g.dataParto && partoAnterior ? diasEntre(partoAnterior, g.dataParto) : null;
                     if (g.dataParto) partoAnterior = g.dataParto;
+                    const numeroParto = numeroPartoExibicao(g, gestacoes);
+                    const ordemFilha = ordemFilhaDaCria(filhaDoEvento(g));
                     detalhes += `<div style="padding:0.45rem 0; border-bottom:1px dashed #e2e8f0;">
-                        <strong>${g.dataParto ? (parseInt(g.numeroParto, 10) > 0 ? `🐄 ${parseInt(g.numeroParto, 10)}º parto` : '🐄 Parto (sem nº)') : '🤰 Em gestação'}</strong>
-                        ${g.dataCobertura ? ` · Cobertura: ${esc(g.dataCobertura)}` : ''}
-                        ${g.dataParto ? ` · Parto: ${esc(g.dataParto)}` : ''}
-                        ${g.cria ? ` · Cria: ${esc(g.cria)}${g.criaNome ? ' - ' + esc(g.criaNome) : ''}` : ''}
+                        <strong>${g.dataParto ? (numeroParto > 0 ? `🐄 ${numeroParto}º parto` : '🐄 Parto (sem nº)') : '🤰 Em gestação'}</strong>
+                        ${g.dataCobertura ? ` · Cobertura: ${esc(formatarDataBR(g.dataCobertura))}` : ''}
+                        ${g.dataParto ? ` · Parto: ${esc(formatarDataBR(g.dataParto))}` : ''}
+                        ${g.cria ? ` · Cria: ${ordemFilha ? `Cria ${ordemFilha} — ` : ''}${esc(g.cria)}${g.criaNome ? ' - ' + esc(g.criaNome) : ''}` : ''}
                         ${intervalo !== null ? ` · Intervalo: ${esc(formatarPeriodo(intervalo))}` : ''}
                         ${g.observacao ? `<br><span style="color:#64748b;">${esc(g.observacao)}</span>` : ''}
                     </div>`;
@@ -4862,7 +5116,7 @@ Exemplos de uso:
                         <div>
                             <strong style="font-size:1.05rem;">${esc(a.numero)} - ${esc(a.nome || '-')}</strong>
                             <div style="color:#64748b; font-size:0.85rem; margin-top:0.25rem;">
-                                ${esc(a.raca)} · ${esc(a.local)} · ${a.dataNascimento ? `Nasc.: ${esc(a.dataNascimento)}` : 'Sem nascimento'}
+                                ${esc(a.raca)} · ${esc(a.local)} · ${a.dataNascimento ? `Nasc.: ${esc(formatarDataBR(a.dataNascimento))}` : 'Sem nascimento'}
                             </div>
                         </div>
                         <div style="text-align:right; font-size:0.85rem; color:#334155; line-height:1.7;">
@@ -4870,7 +5124,7 @@ Exemplos de uso:
                             <div>Último nº: <strong>${m.ultimoNumeroParto ? esc(m.ultimoNumeroParto + 'º') : '-'}</strong></div>
                             <div>1º parto: <strong>${m.primeiroParto ? esc(formatarPeriodo(m.idadePrimeiroParto)) : '-'}</strong></div>
                             <div>Intervalo médio: <strong>${esc(formatarPeriodo(m.intervaloMedio))}</strong></div>
-                            <div>Último: <strong>${m.ultimoParto ? esc(m.ultimoParto) : '-'}</strong></div>
+                            <div>Último: <strong>${m.ultimoParto ? esc(formatarDataBR(m.ultimoParto)) : '-'}</strong></div>
                         </div>
                     </div>
                     ${detalhes ? `<details style="margin-top:0.6rem;"><summary style="cursor:pointer; color:#0369a1; font-size:0.85rem;">Ver ${gestacoes.length} registro(s)</summary><div style="margin-top:0.5rem;">${detalhes}</div></details>` : ''}
@@ -5384,7 +5638,7 @@ Exemplos de uso:
                     'Raça': a.raca,
                     'Local': a.local,
                     'Proprietário': a.proprietario,
-                    'Nascimento': a.dataNascimento || '-',
+                    'Nascimento': formatarDataBR(a.dataNascimento) || '-',
                     'Pai': paiTexto,
                     'Mãe': mae ? `${mae.numero} - ${mae.nome || 'Sem nome'}` : '-',
                     'Sem Ferro': a.semFerro ? 'Sim' : 'Não',
@@ -5611,7 +5865,7 @@ Exemplos de uso:
                 'Proprietário': r.proprietario,
                 'Local/Pasto': r.local,
                 'Origem/Central': r.origem || '-',
-                'Nascimento': r.dataNascimento || '-',
+                'Nascimento': formatarDataBR(r.dataNascimento) || '-',
                 'Status': r.status,
                 'Observações': r.observacoes || '-'
             }));
@@ -6691,7 +6945,7 @@ Exemplos de uso:
             doc.setFont(undefined, 'normal');
             
             const idade = calcularIdade(animal.dataNascimento);
-            doc.text(`Data de Nascimento: ${animal.dataNascimento}`, margemEsq + 5, y);
+            doc.text(`Data de Nascimento: ${formatarDataBR(animal.dataNascimento) || '-'}`, margemEsq + 5, y);
             y += 6;
             doc.text(`Idade: ${idade}`, margemEsq + 5, y);
             y += 6;
@@ -6743,9 +6997,9 @@ Exemplos de uso:
                 y += 8;
                 doc.setFont(undefined, 'normal');
                 doc.setFontSize(10);
-                doc.text(`Partos: ${m.totalPartos} | 1o parto: ${m.primeiroParto || '-'} (${m.primeiroParto ? formatarPeriodo(m.idadePrimeiroParto) : '-'})`, margemEsq + 5, y);
+                doc.text(`Partos: ${m.totalPartos} | 1o parto: ${formatarDataBR(m.primeiroParto) || '-'} (${m.primeiroParto ? formatarPeriodo(m.idadePrimeiroParto) : '-'})`, margemEsq + 5, y);
                 y += 5;
-                doc.text(`Intervalo medio: ${formatarPeriodo(m.intervaloMedio)} | Ultimo parto: ${m.ultimoParto || '-'}`, margemEsq + 5, y);
+                doc.text(`Intervalo medio: ${formatarPeriodo(m.intervaloMedio)} | Ultimo parto: ${formatarDataBR(m.ultimoParto) || '-'}`, margemEsq + 5, y);
                 y += 7;
 
                 let partoAnterior = null;
@@ -6756,13 +7010,13 @@ Exemplos de uso:
                     }
                     const intervalo = g.dataParto && partoAnterior ? diasEntre(partoAnterior, g.dataParto) : null;
                     if (g.dataParto) partoAnterior = g.dataParto;
-                    const numeroParto = parseInt(g.numeroParto, 10);
+                    const numeroParto = numeroPartoExibicao(g, gestacoes);
                     const titulo = g.dataParto
                         ? (numeroParto > 0 ? `${numeroParto}o parto` : 'Parto (sem numero)')
                         : 'Em gestacao';
                     const datas = [
-                        g.dataCobertura ? `Cobertura: ${g.dataCobertura}` : '',
-                        g.dataParto ? `Parto: ${g.dataParto}` : '',
+                        g.dataCobertura ? `Cobertura: ${formatarDataBR(g.dataCobertura)}` : '',
+                        g.dataParto ? `Parto: ${formatarDataBR(g.dataParto)}` : '',
                         g.cria ? `Cria: ${g.cria}${g.criaNome ? ' - ' + g.criaNome : ''}` : ''
                     ].filter(Boolean).join(' | ');
                     doc.text(`${titulo}${datas ? ' - ' + datas : ''}`, margemEsq + 5, y);
