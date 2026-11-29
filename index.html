@@ -349,7 +349,10 @@
                             <div id="secaoGestacoes" style="margin-top:1.25rem; padding:1rem; background:#f8fafc; border:1px solid #e2e8f0; border-radius:0.75rem;">
                                 <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
                                     <h3 style="margin:0; color:#1e40af; font-size:1rem;">🤰 Gestações e Partos</h3>
-                                    <button type="button" class="btn btn-secondary btn-small" onclick="abrirFormGestacao()">➕ Registrar</button>
+                                    <span style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+                                        <button type="button" class="btn btn-secondary btn-small" onclick="vincularMamandoNoCadastro(true)" title="Varre os animais marcados como Mamando e vincula ao cadastro da mãe">🔄 Atualizar vínculos</button>
+                                        <button type="button" class="btn btn-secondary btn-small" onclick="abrirFormGestacao()">➕ Registrar</button>
+                                    </span>
                                 </div>
                                 <div id="resumoGestacoes" style="margin-top:0.75rem;"></div>
                                 <div id="formGestacao" style="display:none; margin-top:0.75rem; padding:0.75rem; background:white; border:1px dashed #93c5fd; border-radius:0.5rem;">
@@ -1202,6 +1205,7 @@ Exemplos de uso:
             document.getElementById('loginScreen').style.display = 'none';
             document.getElementById('appContainer').style.display = 'block';
             await carregarDados();
+            await vincularMamandoNoCadastro();
             renderizarTabela();
             atualizarSelects();
             renderListas();
@@ -2246,18 +2250,37 @@ Exemplos de uso:
             );
         }
 
-        // Localiza um animal pelo id, número (normalizado) ou nome — usado para
-        // ligar a cria à mãe mesmo quando o campo foi preenchido à mão.
+        function normalizarTexto(valor) {
+            return String(valor || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase()
+                .trim();
+        }
+
+        // Localiza a mãe pelo id, número ou nome. Aceita também valores antigos
+        // digitados à mão, como "12 - Nome" ou "Nome (12)".
         function encontrarAnimalPorReferencia(referencia, idExcluido) {
-            if (!referencia) return null;
+            if (referencia === null || referencia === undefined) return null;
+            if (typeof referencia === 'object') {
+                return animais.find(a => a.id !== idExcluido && a.id === referencia.id) || null;
+            }
             const txt = String(referencia).trim();
-            const txtLower = txt.toLowerCase();
-            const numeroRef = parseInt(txt, 10);
-            return animais.find(a => a.id !== idExcluido && (
-                a.id === txt ||
-                (!isNaN(numeroRef) && String(parseInt(a.numero, 10)) === String(numeroRef)) ||
-                (a.nome && a.nome.toLowerCase() === txtLower)
-            )) || null;
+            if (!txt || txt === 'manual' || txt === 'desconhecido') return null;
+
+            const txtNorm = normalizarTexto(txt);
+            const numeroMatch = txt.match(/\d+/);
+            const numeroRef = numeroMatch ? parseInt(numeroMatch[0], 10) : NaN;
+
+            return animais.find(a => {
+                if (a.id === idExcluido) return false;
+                if (a.id === txt) return true;
+                if (!isNaN(numeroRef) && parseInt(a.numero, 10) === numeroRef) return true;
+                const nomeNorm = normalizarTexto(a.nome);
+                if (nomeNorm && nomeNorm === txtNorm) return true;
+                if (nomeNorm && txtNorm.includes(nomeNorm)) return true;
+                return false;
+            }) || null;
         }
 
         // Cria/atualiza na mãe o evento de parto correspondente à cria cadastrada.
@@ -2282,9 +2305,19 @@ Exemplos de uso:
             };
 
             if (existente) {
-                Object.assign(existente, dados);
-                if (!existente.id) existente.id = 'cria_' + cria.id;
-                return true;
+                // Só grava se algo mudou — a varredura automática roda a cada login.
+                let alterou = false;
+                Object.keys(dados).forEach(chave => {
+                    if (String(existente[chave] || '') !== String(dados[chave] || '')) {
+                        existente[chave] = dados[chave];
+                        alterou = true;
+                    }
+                });
+                if (!existente.id) {
+                    existente.id = 'cria_' + cria.id;
+                    alterou = true;
+                }
+                return alterou;
             }
 
             mae.gestacoes.push(Object.assign({
@@ -2304,6 +2337,114 @@ Exemplos de uso:
                 if (a.gestacoes.length !== antes) alteradas.push(a);
             });
             return alteradas;
+        }
+
+        // Aviso curto e não bloqueante (usado pela varredura automática).
+        function avisar(mensagem, tipo = 'ok') {
+            let box = document.getElementById('avisoFlutuante');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'avisoFlutuante';
+                box.style.cssText = 'position:fixed; right:1.25rem; bottom:1.25rem; z-index:9999; max-width:360px; padding:0.85rem 1rem; border-radius:0.6rem; box-shadow:0 10px 30px rgba(0,0,0,.18); font-weight:600; font-size:0.9rem; color:#fff; display:none;';
+                document.body.appendChild(box);
+            }
+            box.style.background = tipo === 'erro' ? '#dc2626' : '#0f766e';
+            box.textContent = mensagem;
+            box.style.display = 'block';
+            clearTimeout(avisar._timer);
+            avisar._timer = setTimeout(() => { box.style.display = 'none'; }, 4500);
+        }
+
+        // VARREDURA AUTOMÁTICA: pega todos os animais já marcados como "Mamando"
+        // e grava o parto correspondente no cadastro da mãe. Roda no login e não
+        // duplica nada: se o vínculo já existe, nada é escrito na nuvem.
+        // manual = true força um relatório detalhado na tela (botão de diagnóstico).
+        async function vincularMamandoNoCadastro(manual = false) {
+            if (!window.firebaseDB) {
+                if (manual) alert('❌ Firebase indisponível.');
+                return;
+            }
+            if (!leituraAnimaisOk) {
+                console.warn('⏳ Varredura adiada: animais ainda não foram carregados da nuvem.');
+                if (manual) alert('⏳ Aguarde o carregamento dos dados e tente novamente.');
+                return;
+            }
+
+            const alteradas = new Map();
+            const guardar = a => {
+                if (a && !alteradas.has(a.id)) {
+                    alteradas.set(a.id, { alvo: a, backup: JSON.parse(JSON.stringify(a)) });
+                }
+            };
+
+            const mamando = animais.filter(a =>
+                a.amamentando === true || a.amamentando === 'true' ||
+                a.amamentando === 1 || a.amamentando === 'Sim'
+            );
+            let vinculados = 0;
+            let jaVinculados = 0;
+            let semMae = 0;
+            let semData = 0;
+            let houveAlteracao = false;
+            const detalhes = [];
+
+            mamando.forEach(cria => {
+                const mae = cria.mae ? encontrarAnimalPorReferencia(cria.mae, cria.id) : null;
+                if (!mae || mae.sexo !== 'F' || mae.id === cria.id) {
+                    semMae++;
+                    detalhes.push(`⚠️ ${cria.numero} (${cria.mae || 'sem mãe'}): mãe não localizada`);
+                    return;
+                }
+                if (!cria.dataNascimento) {
+                    semData++;
+                    detalhes.push(`⚠️ ${cria.numero}: sem data de nascimento (não é possível gerar o parto)`);
+                }
+                guardar(mae);
+                if (vincularPartoAutomatico(mae, cria)) {
+                    vinculados++;
+                    houveAlteracao = true;
+                    detalhes.push(`✅ ${cria.numero} → mãe ${mae.numero}`);
+                } else {
+                    jaVinculados++;
+                }
+                if (!mae.lactante) {
+                    mae.lactante = true;
+                    houveAlteracao = true;
+                }
+            });
+
+            const resumo = `Mamando: ${mamando.length} | Novos vínculos: ${vinculados} | Já vinculados: ${jaVinculados} | Sem mãe: ${semMae} | Sem nascimento: ${semData}`;
+            const amostra = mamando.slice(0, 10).map(a =>
+                `${a.numero}: mae=${JSON.stringify(a.mae)} nasc=${a.dataNascimento || '-'}`
+            );
+            console.log('🐄 Varredura de crias mamando:', resumo, detalhes);
+            console.log('🔎 Amostra dos registros mamando:', amostra);
+
+            if (!houveAlteracao || alteradas.size === 0) {
+                if (manual) alert(`🔗 Nada a atualizar.\n\n${resumo}\n\nOs vínculos existentes já estão corretos.\n\nAmostra:\n${amostra.join('\n') || '—'}`);
+                return;
+            }
+
+            const resultados = [];
+            for (const { alvo } of alteradas.values()) {
+                resultados.push(await salvarAnimalOnline(alvo));
+            }
+            if (!resultados.every(Boolean)) {
+                alteradas.forEach(({ alvo, backup }) => {
+                    const idx = animais.findIndex(x => x.id === alvo.id);
+                    if (idx !== -1) animais[idx] = backup;
+                });
+                avisar('❌ Falha ao vincular crias mamando às mães. Tente novamente.', 'erro');
+                if (manual) alert(`❌ Falha ao salvar.\n\n${resumo}`);
+                return;
+            }
+
+            const msg = `🔗 ${vinculados} cria(s) mamando vinculada(s) à mãe automaticamente.` +
+                (semMae ? ` ${semMae} sem mãe localizada.` : '') +
+                (semData ? ` ${semData} sem data de nascimento.` : '');
+            console.log(msg);
+            avisar(msg);
+            if (manual) alert(`${msg}\n\n${resumo}\n\n${detalhes.join('\n') || '—'}\n\nAmostra:\n${amostra.join('\n') || '—'}`);
         }
 
         function calcularMetricasGestacoes(animal, gestacoes) {
