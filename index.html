@@ -1205,6 +1205,7 @@ Exemplos de uso:
                     <thead>
                         <tr style="background:#f1f5f9; text-align:left;">
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Cria</th>
+                            <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Sexo / Idade</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Filha nº</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Mãe gravada</th>
                             <th style="padding:0.6rem; border-bottom:2px solid #cbd5e1;">Mãe encontrada</th>
@@ -2374,7 +2375,7 @@ Exemplos de uso:
 
             if (typeof referencia === 'object') {
                 if (referencia.id) {
-                    const porId = candidatosBase.filter(a => a.id === referencia.id);
+                    const porId = candidatosBase.filter(a => String(a.id) === String(referencia.id));
                     if (porId.length) return resultado(porId);
                 }
                 if (referencia.numero !== undefined && String(referencia.numero).trim()) {
@@ -2392,6 +2393,12 @@ Exemplos de uso:
 
             const txt = String(referencia).trim();
             if (!txt || /^(manual|desconhecido|sem mae|sem mae\??|sem m[aã]e)$/i.test(txt)) return vazio;
+
+            // ID exato tem prioridade: o sistema grava o ID estável da mãe em `mae`
+            // (ex.: "1769219994250"). Sem esta checagem, um ID em texto era tratado
+            // como número de brinco e a mãe nunca era encontrada.
+            const porId = candidatosBase.filter(a => String(a.id) === txt);
+            if (porId.length) return resultado(porId);
 
             // Número tem prioridade: "12", "0012", "12 - Nome", "Nome (12)".
             const numeros = txt.match(/\d+/g) || [];
@@ -2609,11 +2616,43 @@ Exemplos de uso:
             });
 
             const resumo = `Mamando: ${mamando.length} | Novos vínculos: ${vinculados} | Já vinculados: ${jaVinculados} | Sem mãe: ${semMae} | Sem nascimento: ${semData}`;
-            const amostra = mamando.slice(0, 10).map(a =>
-                `${a.numero}: mae=${JSON.stringify(a.mae)} nasc=${a.dataNascimento || '-'}`
-            );
+            // Diagnóstico detalhado: mostra se o animal mamando é bezerro ou adulto,
+            // o valor bruto do campo Mãe e se a mãe existe no rebanho.
+            const maeDe = x => {
+                const r = resolverReferenciaAnimal(x.mae, x.id);
+                return r.ambiguo ? null : r.animal;
+            };
+            const diagnostico = mamando.map(a => {
+                const maeEncontrada = a.mae ? encontrarAnimalPorReferencia(a.mae, a.id) : null;
+                return {
+                    numero: a.numero,
+                    nome: a.nome || '',
+                    sexo: a.sexo || '',
+                    idade: calcularIdade(a.dataNascimento),
+                    maeGravada: a.mae === null || a.mae === undefined ? '(vazio)' : a.mae,
+                    maeEncontrada: maeEncontrada
+                        ? `${maeEncontrada.numero} - ${maeEncontrada.nome || 'Sem nome'} (${maeEncontrada.sexo})`
+                        : 'NÃO ENCONTRADA',
+                    nascimento: a.dataNascimento || '(vazio)',
+                    lactante: !!a.lactante,
+                    partos: Array.isArray(a.gestacoes) ? a.gestacoes.length : 0,
+                    temCriaVinculada: animais.some(x => x.id !== a.id && maeDe(x) === a),
+                    outrosCamposMae: Object.keys(a)
+                        .filter(k => k !== 'mae' && /mae|mãe|mother/i.test(k))
+                        .map(k => `${k}=${JSON.stringify(a[k])}`)
+                        .join(' | ') || '-'
+                };
+            });
             console.log('🐄 Varredura de crias mamando:', resumo, detalhes);
-            console.log('🔎 Amostra dos registros mamando:', amostra);
+            console.table(diagnostico);
+            // Permite rodar o diagnóstico de novo no console: diagnosticoMamando()
+            window.diagnosticoMamando = () => {
+                console.table(diagnostico);
+                return diagnostico;
+            };
+            const amostra = diagnostico.map(d =>
+                `${d.numero}: sexo=${d.sexo} idade=${d.idade} mae=${JSON.stringify(d.maeGravada)} (${d.maeEncontrada})`
+            );
 
             if (!houveAlteracao || alteradas.size === 0) {
                 if (manual) alert(`🔗 Nada a atualizar.\n\n${resumo}\n\nOs vínculos existentes já estão corretos.\n\nAmostra:\n${amostra.join('\n') || '—'}`);
@@ -2717,6 +2756,7 @@ Exemplos de uso:
 
                 html += `<tr style="border-bottom:1px solid #e2e8f0;">
                     <td style="padding:0.55rem;"><strong>${esc(cria.numero)}</strong><br><span style="color:#64748b;">${esc(cria.nome || '-')}</span></td>
+                    <td style="padding:0.55rem; white-space:nowrap;">${esc(cria.sexo === 'F' ? '♀ F' : (cria.sexo === 'M' ? '♂ M' : (cria.sexo || '?')))}<br><span style="color:#64748b;">${esc(calcularIdade(cria.dataNascimento))}</span></td>
                     <td style="padding:0.55rem; text-align:center; font-weight:700; color:#7c3aed;">${esc(ordemFilhaDaCria(cria) || '-')}</td>
                     <td style="padding:0.55rem;"><code style="background:#f1f5f9; padding:0.15rem 0.35rem; border-radius:0.25rem;">${esc(cria.mae ? (typeof cria.mae === 'object' ? JSON.stringify(cria.mae) : cria.mae) : '(vazio)')}</code></td>
                     <td style="padding:0.55rem;">${esc(encontrada)}</td>
