@@ -1479,6 +1479,27 @@ Exemplos de uso:
         async function salvarAnimalOnline(animal) {
             return salvarChaveOnline('animais/' + animal.id, animal);
         }
+
+        // Grava vários animais de uma só vez (cria + mãe antiga + mãe nova).
+        // update() é atômico: ou todas as chaves são gravadas ou nenhuma é.
+        async function salvarAnimaisOnline(animaisParaSalvar) {
+            if (!window.firebaseDB) return false;
+            const { database, ref, update } = window.firebaseDB;
+            const alteracoes = {};
+            animaisParaSalvar.forEach(a => {
+                if (a && a.id) alteracoes['animais/' + a.id] = a;
+            });
+            if (!Object.keys(alteracoes).length) return true;
+            try {
+                await update(ref(database), alteracoes);
+                atualizarStatusSync(true);
+                return true;
+            } catch (e) {
+                console.error('Erro ao salvar animais:', e);
+                atualizarStatusSync(false);
+                return false;
+            }
+        }
         
         async function removerAnimalOnline(id) {
             if (!window.firebaseDB) return false;
@@ -2700,8 +2721,8 @@ Exemplos de uso:
                     <td style="padding:0.55rem;"><code style="background:#f1f5f9; padding:0.15rem 0.35rem; border-radius:0.25rem;">${esc(cria.mae ? (typeof cria.mae === 'object' ? JSON.stringify(cria.mae) : cria.mae) : '(vazio)')}</code></td>
                     <td style="padding:0.55rem;">${esc(encontrada)}</td>
                     <td style="padding:0.55rem;">
-                        <select id="selMae_${esc(cria.id)}" style="max-width:220px; padding:0.35rem; border:1px solid #cbd5e1; border-radius:0.35rem;">
-                            <option value="">— selecionar mãe —</option>
+                        <select id="selMae_${esc(cria.id)}" style="max-width:220px; padding:0.35rem; border:1px solid #cbd5e1; border-radius:0.35rem;" title="Deixe em branco para manter a mãe atual">
+                            <option value="">${maeValida ? `— manter ${esc(maeValida.numero)} —` : '— selecionar mãe —'}</option>
                             ${opcoes}
                         </select>
                     </td>
@@ -2731,10 +2752,21 @@ Exemplos de uso:
 
             const sel = document.getElementById('selMae_' + id);
             const dataInput = document.getElementById('dataNasc_' + id);
-            // Placeholder vazio NÃO apaga a mãe atual: só troca se o usuário escolheu.
-            const maeEscolhidaId = sel && sel.value ? sel.value : null;
-            const novaData = dataInput ? dataInput.value : (cria.dataNascimento || '');
             const backupCria = JSON.parse(JSON.stringify(cria));
+
+            // A mãe atualmente resolvida (serve quando o select está no placeholder).
+            const resolvidoAtual = resolverReferenciaAnimal(cria.mae, cria.id);
+            const maeAtual = resolvidoAtual.ambiguo ? null : resolvidoAtual.animal;
+            const maeAtualValida = maeAtual && maeAtual.sexo === 'F' && maeAtual.id !== cria.id ? maeAtual : null;
+
+            // Só troca se o usuário escolheu uma mãe diferente da atual.
+            let maeEscolhida = null;
+            if (sel && sel.value && (!maeAtualValida || String(sel.value) !== String(maeAtualValida.id))) {
+                maeEscolhida = animais.find(a => a.id === sel.value) || null;
+            }
+
+            const novaData = dataInput && dataInput.value ? dataInput.value : (cria.dataNascimento || '');
+            if (String(novaData) !== String(cria.dataNascimento || '')) cria.dataNascimento = novaData;
 
             const snapshots = new Map();
             const guardar = a => {
@@ -2743,24 +2775,23 @@ Exemplos de uso:
                 }
             };
 
-            if (maeEscolhidaId && String(maeEscolhidaId) !== String(cria.mae || '')) {
+            if (maeEscolhida) {
                 // Snapshot antes de remover: a mãe antiga também será gravada.
                 animais.forEach(a => {
                     if (Array.isArray(a.gestacoes) && a.gestacoes.some(g => g.automatico && g.criaId === cria.id)) {
                         guardar(a);
                     }
                 });
-                removerPartosAutomaticosDaCria(cria.id, maeEscolhidaId);
-                cria.mae = maeEscolhidaId;
-            }
-            if (String(novaData || '') !== String(cria.dataNascimento || '')) {
-                cria.dataNascimento = novaData;
+                removerPartosAutomaticosDaCria(cria.id, maeEscolhida.id);
+                cria.mae = maeEscolhida.id;
             }
 
             const resolvido = resolverReferenciaAnimal(cria.mae, cria.id);
             const mae = resolvido.ambiguo ? null : resolvido.animal;
             const maeValida = mae && mae.sexo === 'F' && mae.id !== cria.id ? mae : null;
             if (!maeValida || !cria.dataNascimento) {
+                // Desfaz alterações locais antes de sair.
+                Object.keys(backupCria).forEach(k => { cria[k] = backupCria[k]; });
                 avisar('⚠️ Selecione uma mãe válida e informe a data de nascimento. Nada foi salvo.', 'erro');
                 renderizarPainelVinculos();
                 return;
@@ -2775,20 +2806,14 @@ Exemplos de uso:
             const paraSalvar = alvos.filter(item => JSON.stringify(item.alvo) !== JSON.stringify(item.backup));
 
             if (!paraSalvar.length) {
-                avisar(`✅ Vínculo de ${cria.numero} já estava correto.`);
+                avisar(`✅ Vínculo de ${cria.numero} já estava correto com a mãe ${maeValida.numero}.`);
                 renderizarPainelVinculos();
                 return;
             }
 
-            const resultados = [];
-            for (const item of paraSalvar) {
-                resultados.push(await salvarAnimalOnline(item.alvo));
-            }
-            if (!resultados.every(Boolean)) {
-                for (const item of paraSalvar) {
-                    await salvarAnimalOnline(item.backup);
-                }
-                alvos.forEach(item => {
+            const salvou = await salvarAnimaisOnline(paraSalvar.map(item => item.alvo));
+            if (!salvou) {
+                paraSalvar.forEach(item => {
                     const idx = animais.findIndex(x => x.id === item.backup.id);
                     if (idx !== -1) animais[idx] = item.backup;
                 });
@@ -2797,9 +2822,11 @@ Exemplos de uso:
                 return;
             }
 
+            const detalhe = paraSalvar.map(item => `${item.alvo.numero}${item.alvo.gestacoes ? ' (' + item.alvo.gestacoes.length + ' partos)' : ''}`).join(', ');
+            console.log('✅ Vínculo salvo no Firebase:', { cria: cria.numero, mae: maeValida.numero, mudouParto, salvos: detalhe });
             avisar(mudouParto
-                ? `✅ ${cria.numero} vinculada à mãe ${maeValida.numero}.`
-                : `✅ Correção de ${cria.numero} salva.`);
+                ? `✅ ${cria.numero} vinculada à mãe ${maeValida.numero}. Salvo no Firebase.`
+                : `✅ Correção de ${cria.numero} salva no Firebase.`);
             renderizarTabela();
             renderizarPainelVinculos();
         }
